@@ -1,0 +1,4 @@
+#!/bin/bash
+PORT=21200
+for i in $(seq 1 12); do $1 $i $PORT & done
+wait

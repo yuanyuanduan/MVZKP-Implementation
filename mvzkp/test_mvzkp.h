@@ -7,7 +7,7 @@
 using namespace std;
 using namespace emp;
 
-static const int MVZKP_BENCH_REPEATS = 1;
+static const int MVZKP_BENCH_REPEATS = 10;
 
 template<int nP>
 int communication(NetIOMP<nP> * ios[2]) {

@@ -82,8 +82,8 @@ class OneRound_SIF_Bool_IKNP{ public:
 		num_in = cf->num_input;
 
 		//cout << "num_in: " << num_in << " num_ands: " << num_ands <<"wire_num: " << cf->num_wire << endl;
-		// 2*ssp for consistency check,  128*(np-1) for conversion
-		total_pre = num_in + 2*num_ands + 2*ssp + (nP-1)*128+101;
+		// 2*ssp spare, 128*(nP-1) for conversion, +128 padding for the ext-field consistency check
+		total_pre = num_in + 2*num_ands + 2*ssp + (nP-1)*128 + 101 + 128;
 		
 		fvolemp = new MVSVOLEBOOL_IKNP<nP>(io[1], pool, party);
 
@@ -236,15 +236,15 @@ class OneRound_SIF_Bool_IKNP{ public:
 			for(int i = 2; i <= nP; ++i) {
 				int party2 = i;
 				res.push_back(pool->enqueue([this, party2]() {
-					block mt_A_or = zero_block;
-					block *row = mt_A[party2];
-					for (int k = 0; k < num_ands; ++k)
-						mt_A_or = mt_A_or ^ row[k];
-					block h = Hash::hash_for_block(&mt_A_or, sizeof(block));
+					// Hash the concatenation of all per-gate check values, as specified
+					// in Fig. 8 of the paper. (Aggregating by XOR first is unsound:
+					// any pair of equal gate errors e_i * Delta cancels in the XOR.)
+					block h = Hash::hash_for_block(mt_A[party2], (int)(num_ands * sizeof(block)));
 					io->send_data(party2, mask_input, num_in*sizeof(bool));
-					io->send_data(party2, d_alpha, num_ands*sizeof(bool));
-					io->send_data(party2, d_beta, num_ands*sizeof(bool));
 					io->send_data(party2, d_gamma, num_ands*sizeof(bool));
+					// output opening (Fig. 8, step 5): send the output values and their MACs
+					io->send_data(party2, wires + (cf->num_wire - cf->num_output), cf->num_output*sizeof(bool));
+					io->send_data(party2, wires_mac[party2] + (cf->num_wire - cf->num_output), cf->num_output*sizeof(block));
 					//io->send_data(party2, wires, cf->num_wire*sizeof(bool));
 					//io->send_data(party2, wires_mac[party2], cf->num_wire*sizeof(block));
 					io->send_data(party2, &h, sizeof(block));
@@ -261,9 +261,11 @@ class OneRound_SIF_Bool_IKNP{ public:
 
 			block mt_A_h;
 			io->recv_data(1,mask_input,num_in*sizeof(bool));
-			io->recv_data(1, d_alpha, num_ands*sizeof(bool));
-			io->recv_data(1, d_beta, num_ands*sizeof(bool));
 			io->recv_data(1, d_gamma, num_ands*sizeof(bool));
+			bool * recv_out = new bool[cf->num_output];
+			block * recv_out_mac = new block[cf->num_output];
+			io->recv_data(1, recv_out, cf->num_output*sizeof(bool));
+			io->recv_data(1, recv_out_mac, cf->num_output*sizeof(block));
 			//io->recv_data(1, wires, cf->num_wire*sizeof(bool));
 			//io->recv_data(1, wires_mac[1], cf->num_wire*sizeof(block));
 			io->recv_data(1, &mt_A_h, sizeof(block));
@@ -271,11 +273,13 @@ class OneRound_SIF_Bool_IKNP{ public:
 
 			block * const wk = wires_key[1];
 			block * const k1 = key[1];
+			bool * wire_d = new bool[cf->num_wire];
 			for (int i = 0; i < num_in; i++){
 				block t = k1[i];
 				if(mask_input[i])
 					t = t ^ Delta;
 				wk[i] = t;
+				wire_d[i] = mask_input[i];
 			}
 
 			const int *gate_row = cf->gates.data();
@@ -289,8 +293,8 @@ class OneRound_SIF_Bool_IKNP{ public:
 						outk = outk ^ Delta;
 					wk[wo] = outk;
 
-					const bool da = d_alpha[counter_and];
-					const bool db = d_beta[counter_and];
+					const bool da = wire_d[wa];
+					const bool db = wire_d[wb];
 					block tmp_check = vole_wire_y_key[counter_and] ^ outk;
 					if (da && db)
 						tmp_check = tmp_check ^ Delta;
@@ -300,23 +304,40 @@ class OneRound_SIF_Bool_IKNP{ public:
 						tmp_check = tmp_check ^ wk[wa];
 					mt_B[counter_and] = tmp_check;
 
+					wire_d[wo] = d_gamma[counter_and];
 					counter_and++;
 				}
 				else if (gtype == XOR_GATE){
 					wk[wo] = wk[wa] ^ wk[wb];
+					wire_d[wo] = wire_d[wa] ^ wire_d[wb];
 				}
 				else{
 					wk[wo] = wk[wa] ^ Delta;
+					wire_d[wo] = wire_d[wa];
 				}
 			}
 
-			block mt_B_or = zero_block;
-			block *mb = mt_B;
-			for (int i = 0; i < num_ands; ++i)
-				mt_B_or = mt_B_or ^ mb[i];
-			block mt_B_h = Hash::hash_for_block(&mt_B_or, sizeof(block));
+			// Hash the concatenation of all per-gate check values, as specified in
+			// Fig. 8 of the paper. (Aggregating by XOR first is unsound: any pair
+			// of equal gate errors e_i * Delta cancels in the XOR.)
+			block mt_B_h = Hash::hash_for_block(mt_B, (int)(num_ands * sizeof(block)));
 			if(!cmpBlock(&mt_B_h, &mt_A_h, 1))
 				cout << "party " << party << " : multiplication checks fail" << endl;
+
+			// output check (Fig. 8, step 5): verify k_h = m_h + w_h * Delta for every output wire
+			bool out_flag = true;
+			for (int i = 0; i < cf->num_output; ++i) {
+				block expect = recv_out_mac[i];
+				if (recv_out[i])
+					expect = expect ^ Delta;
+				if (!cmpBlock(&wk[cf->num_wire - cf->num_output + i], &expect, 1))
+					out_flag = false;
+			}
+			if (!out_flag)
+				cout << "party " << party << " : output check fails" << endl;
+			delete[] wire_d;
+			delete[] recv_out;
+			delete[] recv_out_mac;
 
 		}
 

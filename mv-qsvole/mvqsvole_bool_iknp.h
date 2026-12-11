@@ -24,6 +24,7 @@ class MVSVOLEBOOL_IKNP { public:
 	block Delta;
 	Hash hash;
 	int ssp;
+	GaloisFieldPacking pack;
 
 	MVSVOLEBOOL_IKNP(NetIOMP<nP>* io, ThreadPool * pool, int party, int ssp = 40) {
 		this->io = io;
@@ -87,92 +88,79 @@ class MVSVOLEBOOL_IKNP { public:
 
         computeVOLE_semi(output, data, length);
 
-        block coin = sampleRandom(io, &prg, pool, party); 
-		bool * s = new bool[length*ssp];
-		PRG prg2(&coin);
-		prg2.random_bool(s, length*ssp);
+        // Extension-field consistency check (paper Section 3.3): a single
+        // challenge s \in (F_{2^128})^{payload} plus 128 padding positions
+        // gives 2^{-128} soundness, replacing the previous ssp-fold
+        // base-field repetition.
+        const int pad = 128;
+        const int payload = length - pad;
 
-        bool * u = new bool[ssp];
-        
+        block coin = sampleRandom(io, &prg, pool, party);
+        block * s = new block[payload];
+        PRG prg2(&coin);
+        prg2.random_block(s, payload);
+
         if (party == 1){
-
-            // compute u
-            for(int i = 0; i < ssp; ++i){
-                u[i] = 0;
-                for (int j = 0; j < length; ++j){
-                    int index = i*length + j;
-                    if(s[index]){
-                        u[i] = u[i] ^ data[j];
-                    }
+            // x = s^T u_a + b^T u_b, sent to all verifiers
+            block x = zero_block;
+            for (int i = 0; i < payload; ++i)
+                if (data[i])
+                    x = x ^ s[i];
+            uint64_t ch[2] = {0, 0};
+            for (int j = 0; j < 2; ++j) {
+                if (data[payload + 64 * j + 63]) ch[j] = 1; else ch[j] = 0;
+                for (int k = 62; k >= 0; --k) {
+                    ch[j] <<= 1;
+                    if (data[payload + 64 * j + k]) ch[j]++;
                 }
             }
+            x = x ^ makeBlock(ch[1], ch[0]);
 
-            block * tmpM[nP+1];
-            for(int i = 2; i <=nP;++i){
-                tmpM[i] = new block[ssp];
-            }
-
-            // compute tmpM
-            for (int i = 2; i <= nP; ++i){
-                for (int j = 0; j < ssp; ++j){
-                    tmpM[i][j] = zero_block;
-                    for(int k = 0; k < length; ++k){
-                        int index = j*length + k;
-                        if(s[index]){
-                            tmpM[i][j] = tmpM[i][j] ^ output[i][k];
-                        }
-
-                    }
-                }
-            }
-
-            // send to the verifiers
+            // w^{(t)} = s^T m_a^{(t)} + b^T m_b^{(t)} for each verifier
             vector<future<void>> res;
-			for (int i = 2; i<=nP; ++i){
-				int party2 = i;
-				res.push_back(pool->enqueue([this, u, tmpM, party2]() {
-					io->send_data(party2, u, ssp*sizeof(bool));
-					io->send_data(party2, tmpM[party2], ssp*sizeof(block));
-				}));
-			}
-			joinNclean(res);
-
-            for(int i = 2; i <=nP;++i){
-                delete[] tmpM[i];
+            for (int i = 2; i <= nP; ++i) {
+                int party2 = i;
+                res.push_back(pool->enqueue([this, output, s, payload, party2, x]() {
+                    block acc = zero_block;
+                    for (int j = 0; j < payload; ++j) {
+                        block t;
+                        gfmul(s[j], output[party2][j], &t);
+                        acc = acc ^ t;
+                    }
+                    block mb;
+                    pack.packing(&mb, output[party2] + payload);
+                    block w = acc ^ mb;
+                    io->send_data(party2, &x, sizeof(block));
+                    io->send_data(party2, &w, sizeof(block));
+                    io->flush(party2);
+                }));
             }
+            joinNclean(res);
         }
         else{
-            block * tmpK = new block[ssp];
-            block * tmpM = new block[ssp];
-
-            // compute tmpK for party 1
-			for(int i = 0; i <ssp; ++i){
-				tmpK[i] = zero_block;
-				for(int j = 0; j < length; ++j){
-					int index = i*length + j;
-					if (s[index]){
-						tmpK[i] = tmpK[i] ^ output[1][j];
-					}	
-				}
-			}
-
-            io->recv_data(1, u, ssp*sizeof(bool));
-			io->recv_data(1, tmpM, ssp*sizeof(block));
-
-            // check the MAC
-            bool flag = true;
-            block tmp;
-            for(int i = 0; i < ssp; ++i){
-                tmp = tmpM[i];
-                if(u[i])
-                    tmp = tmp ^ Delta;
-                if(!cmpBlock(&tmp, &tmpK[i], 1))
-                    flag = false;
+            // v^{(t)} = s^T k_a^{(t)} + b^T k_b^{(t)}; check v = x * Delta + w
+            block v = zero_block;
+            for (int j = 0; j < payload; ++j) {
+                block t;
+                gfmul(s[j], output[1][j], &t);
+                v = v ^ t;
             }
-            if (!flag)
+            block kb;
+            pack.packing(&kb, output[1] + payload);
+            v = v ^ kb;
+
+            block x, w;
+            io->recv_data(1, &x, sizeof(block));
+            io->recv_data(1, &w, sizeof(block));
+
+            block tmp;
+            gfmul(x, Delta, &tmp);
+            tmp = tmp ^ w;
+            if (!cmpBlock(&tmp, &v, 1))
                 cout << "Consistency checks for mv-qsvole fail" << endl;
         }
 
+        delete[] s;
     }
 
     /* debug function*/

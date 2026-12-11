@@ -389,20 +389,19 @@ class OneRound_SIF_Arith{ public:
 				}
 			}
 		
-			// send the proof (mask) to the verifiers (per-party mt_A hash folded by OR)
+			// send the proof (mask) to the verifiers
 			vector<future<void>> res;
 			for (int party2 = 2; party2 <= nP; ++party2) {
-				uint64_t mt_A_or = 0;
-				for (int k = 0; k < num_ands; ++k)
-					mt_A_or |= mt_A[party2][k];
-				block mt_A_h = Hash::hash_for_block(&mt_A_or, sizeof(uint64_t));
+				// Hash the concatenation of all per-gate check values, as specified in
+				// Fig. 8 of the paper. (Aggregating by OR/XOR first is unsound: errors
+				// can be masked out or cancel.)
+				block mt_A_h = Hash::hash_for_block(mt_A[party2], (int)(num_ands * sizeof(uint64_t)));
 				res.push_back(pool->enqueue([this, party2, mt_A_h]() {
 					io->send_data(party2, mask_input, num_in*sizeof(uint64_t));
-					io->send_data(party2, d_alpha, num_ands*sizeof(uint64_t));
-					io->send_data(party2, d_beta, num_ands*sizeof(uint64_t));
 					io->send_data(party2, d_gamma, num_ands*sizeof(uint64_t));
-					io->send_data(party2, wires, cf->num_wire*sizeof(uint64_t));
-					io->send_data(party2, wires_mac[party2], cf->num_wire*sizeof(uint64_t));
+					// output opening (Fig. 8, step 5): send the output values and their MACs
+					io->send_data(party2, wires + (cf->num_wire - cf->num_output), cf->num_output*sizeof(uint64_t));
+					io->send_data(party2, wires_mac[party2] + (cf->num_wire - cf->num_output), cf->num_output*sizeof(uint64_t));
 					io->send_data(party2, &mt_A_h, sizeof(block));
 					io->flush(party2);
 				}));
@@ -414,23 +413,21 @@ class OneRound_SIF_Arith{ public:
 		else{
 			
 			// verifiers' protocol 
-			uint64_t * rev_wires = new uint64_t[cf->num_wire];
-			uint64_t * rev_wires_mac = new uint64_t[cf->num_wire];// get the proof (mask) from the dealer
 			block mt_A_h;
 			io->recv_data(1, mask_input, num_in*sizeof(uint64_t));
-			io->recv_data(1, d_alpha, num_ands*sizeof(uint64_t));
-			io->recv_data(1, d_beta, num_ands*sizeof(uint64_t));
 			io->recv_data(1, d_gamma, num_ands*sizeof(uint64_t));
-			io->recv_data(1, rev_wires, cf->num_wire*sizeof(uint64_t));
-			io->recv_data(1, rev_wires_mac, cf->num_wire*sizeof(uint64_t));
+			uint64_t * recv_out = new uint64_t[cf->num_output];
+			uint64_t * recv_out_mac = new uint64_t[cf->num_output];
+			io->recv_data(1, recv_out, cf->num_output*sizeof(uint64_t));
+			io->recv_data(1, recv_out_mac, cf->num_output*sizeof(uint64_t));
 			io->recv_data(1, &mt_A_h, sizeof(block));
 
 			// evaluate the circuit
+			uint64_t * wire_d = new uint64_t[cf->num_wire];
 			for (int i = 0; i < num_in; ++i){
 				uint64_t tmp = mult_mod(mask_input[i], Delta);
 				wires_key[i] =  add_mod(vole_wire_key[i], tmp);
-				if(wires_key[i] != add_mod(rev_wires_mac[i],(PR - mult_mod(Delta, rev_wires[i]))))
-					cout << "Party " << party << ": "<< i <<"-th input wire fails online" << endl;
+				wire_d[i] = mask_input[i];
 			}
 
 			int counter_and = 0;
@@ -443,42 +440,47 @@ class OneRound_SIF_Arith{ public:
 
 					uint64_t tmp = mult_mod(d_gamma[counter_and], Delta);
 					wires_key[wout] = add_mod(vole_wire_key[wout], tmp);
-					tmp = mult_mod(rev_wires[wout], Delta);
-					tmp = add_mod(tmp, wires_key[wout]);
-					if(tmp != rev_wires_mac[wout])
-						cout << "Party " << party << ": "<< i <<"-th multiplication gate's output wire fails online" << endl;
 
 					// compute the values for multiplication checks
-					uint64_t tmp_key = mult_mod(vole_wire_key[wa], d_beta[counter_and]);
-					uint64_t tmp_key1 = mult_mod(d_alpha[counter_and], vole_wire_key[wb]);
+					uint64_t tmp_key = mult_mod(vole_wire_key[wa], wire_d[wb]);
+					uint64_t tmp_key1 = mult_mod(wire_d[wa], vole_wire_key[wb]);
 					tmp = add_mod(tmp_key, tmp_key1);
 					tmp = add_mod(tmp, (PR - vole_wire_y_key[counter_and]));
-					uint64_t tmp_key2 = mult_mod(mult_mod(d_alpha[counter_and], d_beta[counter_and]), Delta);
+					uint64_t tmp_key2 = mult_mod(mult_mod(wire_d[wa], wire_d[wb]), Delta);
 					tmp = add_mod(tmp, tmp_key2);
 					mt_B[counter_and] = add_mod(tmp, wires_key[wout]);
+					wire_d[wout] = d_gamma[counter_and];
 					//cout<<"party: "<<party<<" mt_B["<<counter_and<<"] = "<<mt_B[counter_and]<<endl;
 					counter_and++;
 				}
 				else if (cf->gates[4*i+3] == XOR_GATE){
 					// compute the add gate
 					wires_key[cf->gates[4*i+2]] = add_mod(wires_key[cf->gates[4*i]], wires_key[cf->gates[4*i+1]]);
+					wire_d[cf->gates[4*i+2]] = add_mod(wire_d[cf->gates[4*i]], wire_d[cf->gates[4*i+1]]);
 				}
 			}
 			
 
-			uint64_t mt_B_or = 0;
-			for (int i = 0; i < num_ands; ++i) {
-					//compute OR operation
-				mt_B_or |= mt_B[i];
+			// output check (Fig. 8, step 5): verify m_h = k_h + w_h * Delta for every output wire
+			for (int i = 0; i < cf->num_output; ++i) {
+				int h = cf->num_wire - cf->num_output + i;
+				uint64_t lhs = add_mod(wires_key[h], mult_mod(recv_out[i], Delta));
+				if (lhs != recv_out_mac[i])
+					cout << "Party " << party << ": output wire " << i << " fails online" << endl;
 			}
-			block mt_B_h = Hash::hash_for_block(&mt_B_or, sizeof(uint64_t));
+
+			// Hash the concatenation of all per-gate check values, as specified in
+			// Fig. 8 of the paper. (Aggregating by OR/XOR first is unsound: errors
+			// can be masked out or cancel.)
+			block mt_B_h = Hash::hash_for_block(mt_B, (int)(num_ands * sizeof(uint64_t)));
 			if (!cmpBlock(&mt_B_h, &mt_A_h, 1))
 				cout << "party " << party << " : multiplication checks fail_new" << endl;
 				// 可以将mt_A_hash进行后续使用，比如打印或存储
 				// cout << "mt_A[" << j << "] OR hash: " << *(uint64_t*)&mt_A_hash << endl;	
 			//debug_circuit_evaluation();
-			delete[] rev_wires;
-			delete[] rev_wires_mac;
+			delete[] wire_d;
+			delete[] recv_out;
+			delete[] recv_out_mac;
 		}
 	}
 

@@ -84,7 +84,7 @@ def main() -> None:
         default="mul_chain",
         help="mul_chain: repeated field muls (AND). add_chain: repeated adds (XOR). add_then_mul: tiny demo.",
     )
-    p.add_argument("--n", type=int, default=10000, help="Chain length for mul_chain / add_chain.")
+    p.add_argument("--n", type=int, default=1000000, help="Chain length for mul_chain / add_chain.")
     p.add_argument(
         "-o",
         "--output",
