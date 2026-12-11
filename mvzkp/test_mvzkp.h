@@ -10,7 +10,7 @@ using namespace emp;
 static const int MVZKP_BENCH_REPEATS = 10;
 
 template<int nP>
-int communication(NetIOMP<nP> * ios[2]) {
+int64_t communication(NetIOMP<nP> * ios[2]) {
 	return ios[0]->count() + ios[1]->count();
 }
 
