@@ -72,6 +72,51 @@ For runs across machines or beyond the default maximum party count, edit **`thir
 
 The sample command in `script/batchrun.sh` may not match the current default `nP` or script choice; align `run_3` / `run_4` and output paths with your `nP` before use.
 
+## Parameters and statistical soundness (as in the paper)
+
+| Setting | Base field | Extension degree | MAC domain | Statistical soundness (10^6 gates, n <= 16) |
+|---------|------------|------------------|------------|---------------------------------------------|
+| Boolean (IKNP / PCG) | F_2 (p = 2) | r = 128 | F_{2^128} | ~104 bits |
+| Arithmetic | p = 2^61 - 1 | r = 2 | F_{p^2} (X^2 + 1) | ~98 bits |
+
+The arithmetic variant authenticates values with IT-MAC tags in the quadratic
+extension F_{p^2} over the 61-bit Mersenne prime. Two programmable VOLE
+instances per verifier pair (global keys Delta_0, Delta_1) provide the two tag
+components; a delta-correction step reconciles both components to a common
+mask u during preprocessing, so the online communication is unchanged.
+
+## Regenerating the 10^6-gate benchmark circuits
+
+The committed circuit files are small examples. The paper's benchmarks use
+million-gate circuits, regenerated as follows (run from
+`circuits/bristol_fashion/`):
+
+```bash
+# Arithmetic chain of 10^6 field multiplications (arith_circuit.txt)
+python3 arith_gen.py --mode mul_chain --n 1000000 -o arith_circuit.txt
+
+# Boolean chain of 10^6 AND gates (ands_bool.txt)
+python3 ANDgen_bool.py
+```
+
+Each benchmark point reported in the paper is the average of 10 runs with
+`MVZKP_BENCH_REPEATS = 10` (see `mvzkp/test_mvzkp.h`), for total party counts
+`N in {3, 8, 12, 16}`. To reproduce a specific `N`, edit
+`const static int nP` in the corresponding `test/*.cc` and launch with the
+matching `script/run_N` (copy an existing script and adjust the port for other
+values).
+
+## Citation
+
+One-Round Multi-Verifier Zero-Knowledge Protocol with Superior Online
+Efficiency against a Dishonest Majority (to appear in Journal of Cryptologic
+Research).
+
+## SIF baseline
+
+The SIF baseline used for the paper's comparison is a separate fork of the
+framework by ZheleiZhou; it is not part of this repository.
+
 ## Acknowledgments
 This project is built upon the initial framework work by **ZheleiZhou**. 
 
