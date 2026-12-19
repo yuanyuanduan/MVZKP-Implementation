@@ -23,15 +23,13 @@ class MVSVOLEBOOL_PCG { public:
 	PRG prg;
 	block Delta;
 	Hash hash;
-	int ssp;
 	GaloisFieldPacking pack;
     block fixed_seed;
 
-	MVSVOLEBOOL_PCG(NetIOMP<nP>* io, ThreadPool * pool, int party, int ssp = 40) {
+	MVSVOLEBOOL_PCG(NetIOMP<nP>* io, ThreadPool * pool, int party) {
 		this->io = io;
 		this->pool = pool;
 		this->party = party;
-    	this->ssp = ssp;
 
        
 
@@ -99,6 +97,7 @@ class MVSVOLEBOOL_PCG { public:
         // base-field repetition.
         const int pad = 128;
         const int payload = length - pad;
+        assert(length > pad);
 
         block coin = sampleRandom(io, &prg, pool, party);
         block * s = new block[payload];

@@ -96,7 +96,10 @@ class OneRound_SIF_Bool_PCG{ public:
 
 		
 		
-		// 2*ssp spare, 128*(nP-1) for conversion, +128 padding for the ext-field consistency check
+		// Layout: [num_in input wires][num_ands gate-output wires + num_ands y masks]
+		// The quadratic-check base elements reuse y-mask slots at offset
+		// num_in+num_ands+(i-2)*128; the trailing region is a safety buffer
+		// for small circuits plus the 128 padding of the ext-field check.
 		total_pre = num_in + 2*num_ands + 2*ssp + (nP-1)*128 + 101 + 128;
 		
 		fvolemp = new MVSVOLEBOOL_PCG<nP>(io[1], pool, party);

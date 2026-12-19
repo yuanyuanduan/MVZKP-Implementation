@@ -23,14 +23,12 @@ class MVSVOLEBOOL_IKNP { public:
 	PRG prg;
 	block Delta;
 	Hash hash;
-	int ssp;
 	GaloisFieldPacking pack;
 
-	MVSVOLEBOOL_IKNP(NetIOMP<nP>* io, ThreadPool * pool, int party, int ssp = 40) {
+	MVSVOLEBOOL_IKNP(NetIOMP<nP>* io, ThreadPool * pool, int party) {
 		this->io = io;
 		this->pool = pool;
 		this->party = party;
-    	this->ssp = ssp;
 
 		if (party == 1){
 			for(int i = 2; i <= nP; ++i){
@@ -94,6 +92,7 @@ class MVSVOLEBOOL_IKNP { public:
         // base-field repetition.
         const int pad = 128;
         const int payload = length - pad;
+        assert(length > pad);
 
         block coin = sampleRandom(io, &prg, pool, party);
         block * s = new block[payload];
